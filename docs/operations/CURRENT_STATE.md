@@ -38,7 +38,7 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
 | Last backup | `snapshot-20261114T082719Z` |
 | Main working directory | At the branch head, clean, `db verify` 45 of 45 tables on 14 Nov after the update |
 | Pull requests (all open) | #1 `red-team-review-sep-2026` into `main`; #2 `v2-engine-spec` into #1's branch; #3 `codex/v2-implementation` into #2's branch (opened 16 Nov) |
-| GitHub repository | **Public** (checked 16 Nov with `gh repo view`). Every push is a publication |
+| GitHub repository | **Public, by the owner's choice** (confirmed 16 Nov). Every push is a publication |
 
 ## 3. Open items that need the owner
 
@@ -48,11 +48,9 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
    inbox. NSE's terms of use prohibit automated data collection, so automatic fetching is the owner's choice.
 3. **When Yahoo is late and no exchange file is supplied,** the month is published "scored late" and does not
    count as clean evidence. Decide whether a short grace window should keep such a month clean.
-4. **Pushes.** Nothing is pushed without the owner's word.
-5. **Public or private.** The repository is public. Decide whether it stays so. What a push publishes: the
-   monthly ranked lists and dashboard data (`ui/data*.js`), the journal (`data/ledger/`, which holds the
-   captured financial figures, factor values, scores and paper-portfolio orders), the decision records and
-   the frozen legacy database.
+4. **Pushes.** Nothing is pushed without the owner's word. A push publishes: the monthly ranked lists and
+   dashboard data (`ui/data*.js`), the journal (`data/ledger/`, which holds the captured financial figures,
+   factor values, scores and paper-portfolio orders), the decision records and the frozen legacy database.
 
 ## 4. Known hazards
 
@@ -66,7 +64,8 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
 - **Yahoo delivered a session's closes on time on 1 of the 4 evenings checked.** The exchange file for the
   same day was published at about 16:35 India time. On real data for 13 Nov the NSE file alone filled 500 of 501
   members and matched Yahoo on every name both had.
-- **The GitHub repository is public.** Check with `gh repo view --json visibility` before you describe it.
+- **The GitHub repository is public, and the owner wants it public.** Do not propose making it private.
+  Check with `gh repo view --json visibility` before you describe it.
   Never commit a secret, a credential or a raw vendor file. The vendors' terms limit redistribution of
   their data (see price_sources.md for the exchanges).
 - **Do not run `python -m quant` by hand inside a checkout with unreviewed code against the real data.** Use
