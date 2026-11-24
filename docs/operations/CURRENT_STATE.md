@@ -48,7 +48,11 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
    inbox. NSE's terms of use prohibit automated data collection, so automatic fetching is the owner's choice.
 3. **When Yahoo is late and no exchange file is supplied,** the month is published "scored late" and does not
    count as clean evidence. Decide whether a short grace window should keep such a month clean.
-4. **Pushes.** Nothing is pushed without the owner's word. A push publishes: the monthly ranked lists and
+4. **The market holiday list is empty.** List the exchange's holidays in `config/holidays.json`
+   (month_end.md, section 6), then move the runtime checkout forward. Until a weekday holiday is listed, the
+   price task still downloads on it, finds no closes and reports "incomplete" (exit 10) at each attempt; that
+   needs no action. 24 Nov 2026 (Guru Nanak Jayanti) was such a day. 30 Nov 2026 is a trading day.
+5. **Pushes.** Nothing is pushed without the owner's word. A push publishes: the monthly ranked lists and
    dashboard data (`ui/data*.js`), the journal (`data/ledger/`, which holds the captured financial figures,
    factor values, scores and paper-portfolio orders), the decision records and the frozen legacy database.
 
@@ -60,13 +64,6 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
   step does not happen. Seen on 16 Nov: two runs appended `; echo "EXIT_CODE=$?"` and stopped. The task
   prompts now forbid any addition, and all four tasks then ran unattended in a test (16 Nov, before 16:00
   India time, so nothing was downloaded). Check the 20:35 report on a month-end evening.
-- **The routine has no holiday calendar.** On a weekday market holiday the price task downloads, finds no
-  closes for that day and reports "incomplete" (exit 10) at each attempt. That is expected and needs no
-  action. 24 Nov 2026 (Guru Nanak Jayanti) was such a day. 30 Nov 2026 is a trading day.
-- **`quant status` shows two false alarms** (seen 24 Nov, not yet fixed). `blocked_reason` shows the last
-  failed run even when a later run for the same date succeeded; it still shows the attempt of 11 Nov.
-  `source_archive_availability` reports one archive missing when the command starts from the runtime
-  checkout, because that capture's stored path is relative. The file is present.
 - **Backups are on the same disk** as the data. The disk was 88% full on 24 Nov (52 GiB free).
 - **Yahoo delivered a session's closes on time on 1 of the 4 evenings checked.** The exchange file for the
   same day was published at about 16:35 India time. On real data for 13 Nov the NSE file alone filled 500 of 501

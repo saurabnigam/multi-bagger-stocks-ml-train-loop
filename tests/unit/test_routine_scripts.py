@@ -38,6 +38,9 @@ BACKUP = REPO / "scripts" / "backup_state.sh"
 PAST_TUE = "2026-11-10"          # a session day in the past
 PAST_SUN = "2026-11-08"
 MONTH_END = "2026-10-30"         # last weekday of October 2026 (31 Oct is a Saturday)
+DAY_BEFORE_MONTH_END = "2026-10-29"
+HOLIDAY = "2026-11-24"           # a Tuesday on which the exchange was closed
+GURU_NANAK = [{"date": HOLIDAY, "name": "Guru Nanak Jayanti"}]
 NIFTY_AT = "2026-10-29T10:00:00.000000Z"
 OBSERVED = "2026-11-10T11:00:00.000000Z"
 
@@ -67,14 +70,33 @@ def _is_weekday(day: str) -> bool:
     return datetime.date.fromisoformat(day).isoweekday() <= 5
 
 
-def _env(tmp_path: Path, **extra) -> dict:
+def _holiday_config(tmp_path: Path, holidays=None) -> Path:
+    """A copy of config/quant.toml whose holiday list is tmp_path/holidays.json.
+
+    ``holidays``: None for no file, a list of entries, or the raw text of the file. Every run of the routine in
+    this module gets such a config, so no test depends on what the owner lists in config/holidays.json.
+    """
+    listed = tmp_path / "holidays.json"
+    if holidays is None:
+        listed.unlink(missing_ok=True)
+    else:
+        listed.write_text(holidays if isinstance(holidays, str) else json.dumps({"version": 1, "holidays": holidays}))
+    text = (REPO / "config" / "quant.toml").read_text()
+    key = 'holidays_file = "config/holidays.json"'
+    assert key in text
+    cfg = tmp_path / "quant_holidays.toml"
+    cfg.write_text(text.replace(key, f"holidays_file = {json.dumps(str(listed))}"))
+    return cfg
+
+
+def _env(tmp_path: Path, *, holidays=None, **extra) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MBQ_", "QUANT_", "FAKE_"))}
     wrapper = tmp_path / "pywrap.sh"
     if not wrapper.exists():
         wrapper.write_text(WRAPPER)
         wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
     env.update(QUANT_PYTHON=str(wrapper), REAL_PY=sys.executable, FAKE_LOG=str(tmp_path / "calls.log"),
-               PYTHONDONTWRITEBYTECODE="1")
+               PYTHONDONTWRITEBYTECODE="1", QUANT_CONFIG_PATH=str(_holiday_config(tmp_path, holidays)))
     env.update({k: str(v) for k, v in extra.items()})
     return env
 
@@ -84,17 +106,17 @@ def _calls(tmp_path: Path) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
-def _routine(tmp_path: Path, mode: str, root: Path, **extra):
-    env = _env(tmp_path, MBQ_DATA_ROOT=root, **extra)
+def _routine(tmp_path: Path, mode: str, root: Path, *, holidays=None, **extra):
+    env = _env(tmp_path, holidays=holidays, MBQ_DATA_ROOT=root, **extra)
     return subprocess.run(["bash", str(ROUTINE), mode], env=env, capture_output=True, text=True, timeout=120,
                           cwd=str(tmp_path))
 
 
-def _rehearse(tmp_path, mode, root, today, hour=None, **extra):
+def _rehearse(tmp_path, mode, root, today, hour=None, *, holidays=None, **extra):
     extra = dict(MBQ_REHEARSAL=1, MBQ_TODAY=today, **extra)
     if hour is not None:
         extra["MBQ_HOUR"] = hour
-    return _routine(tmp_path, mode, root, **extra)
+    return _routine(tmp_path, mode, root, holidays=holidays, **extra)
 
 
 def make_world(root: Path, *, close_date: str = PAST_TUE, members: int = 5, with_close: int = 5,
@@ -362,6 +384,149 @@ def test_status_prints_the_latest_live_list_in_words(tmp_path, clean, tail):
     line = next(ln for ln in r.stdout.splitlines() if ln.startswith("latest live list:"))
     assert line == f"latest live list:        live:2026-10-30 (as of 2026-10-30, {tail}", line
     assert "{" not in line
+
+
+# ----------------------------------------------------------------------------- capture_routine.sh: market holidays
+# The list is the owner's file (config key [calendar] holidays_file). The date and hour come from the rehearsal
+# variables; the list comes from a config written for the test.
+
+def _line(r, label: str) -> str:
+    return next((ln for ln in r.stdout.splitlines() if ln.startswith(label)), "")
+
+
+def _empty(tmp_path: Path) -> Path:
+    empty = tmp_path / "empty"
+    empty.mkdir(exist_ok=True)
+    return empty
+
+
+def test_prices_on_a_listed_market_holiday_says_no_session_and_downloads_nothing(tmp_path, world_partial):
+    r = _rehearse(tmp_path, "prices", world_partial, HOLIDAY, hour=21, holidays=GURU_NANAK)
+    assert r.returncode == 0, r.stdout + r.stderr          # was: download, 0 closes, exit 10 at every attempt
+    assert "market holiday; no session" in r.stdout and "Guru Nanak Jayanti" in r.stdout
+    assert not [c for c in _calls(tmp_path) if "prices update" in c]
+
+
+@pytest.mark.parametrize("holidays", [None, [], ["2026-12-25"]], ids=["no-file", "empty-list", "another-day-listed"])
+def test_prices_on_a_weekday_that_is_not_listed_downloads_as_before(tmp_path, world_partial, holidays):
+    r = _rehearse(tmp_path, "prices", world_partial, HOLIDAY, hour=21, FAKE_PRICES_RC=0, holidays=holidays)
+    assert r.returncode == 10 and "still incomplete" in r.stdout and "0 of 5" in r.stdout, r.stdout + r.stderr
+    assert "market holiday" not in r.stdout and "holiday list" not in r.stdout
+    assert [c for c in _calls(tmp_path) if f"prices update --through {HOLIDAY}" in c]
+
+
+def test_a_holiday_is_recognised_before_the_1600_guard(tmp_path, world_partial):
+    today = _india_today()
+    if not _is_weekday(today):
+        pytest.skip("the weekend check runs first")
+    r = _rehearse(tmp_path, "prices", world_partial, today, hour=10, holidays=[today])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "market holiday; no session" in r.stdout and "before 16:00" not in r.stdout
+    assert not [c for c in _calls(tmp_path) if "prices update" in c]
+
+
+def test_status_shows_todays_holiday_and_the_list(tmp_path):
+    listed = GURU_NANAK + ["2026-12-25"]
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), HOLIDAY, holidays=listed)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _line(r, "market holiday today:") == \
+        "market holiday today:    Guru Nanak Jayanti (no session; prices are not downloaded)"
+    assert _line(r, "holiday list:") == f"holiday list:            2 dates, last 2026-12-25 ({tmp_path}/holidays.json)"
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), "2026-12-25", holidays=listed)
+    assert _line(r, "market holiday today:") == "market holiday today:    yes (no session; prices are not downloaded)"
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), "2026-11-25", holidays=listed)     # the next day is a session
+    assert "market holiday today" not in r.stdout
+
+
+def test_a_holiday_name_is_printed_as_text_and_never_run_by_the_shell(tmp_path, world_partial):
+    name = "$(touch PWNED) `touch PWNED2`; touch PWNED3 'x' \"y\""
+    listed = [{"date": HOLIDAY, "name": name}]
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), HOLIDAY, holidays=listed)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _line(r, "market holiday today:") == f"market holiday today:    {name} (no session; prices are not downloaded)"
+    r = _rehearse(tmp_path, "prices", world_partial, HOLIDAY, hour=21, holidays=listed)
+    assert r.returncode == 0 and f"market holiday; no session ({name})" in r.stdout, r.stdout + r.stderr
+    for d in (tmp_path, REPO, REPO / "scripts", Path.cwd()):
+        assert not [p for p in d.glob("PWNED*")], d
+
+
+def test_status_without_a_list_says_every_weekday_counts_as_a_session(tmp_path):
+    for holidays in (None, []):
+        r = _rehearse(tmp_path, "status", _empty(tmp_path), HOLIDAY, holidays=holidays)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _line(r, "holiday list:") == \
+            f"holiday list:            none listed, every weekday counts as a session ({tmp_path}/holidays.json)"
+        assert "market holiday today" not in r.stdout and "month-end holidays" not in r.stdout
+        assert "month-end session:       2026-11-30   tonight is the cohort evening: False" in r.stdout
+
+
+def test_status_says_when_the_list_has_no_date_after_today(tmp_path):
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), "2026-11-25", holidays=GURU_NANAK)
+    assert _line(r, "holiday list:") == ("holiday list:            1 date, last 2026-11-24, none after today: "
+                                         f"add the next ones ({tmp_path}/holidays.json)")
+
+
+def test_the_month_end_session_skips_a_listed_holiday(tmp_path):
+    pretend = [{"date": MONTH_END, "name": "pretend holiday"}]             # the last weekday of October 2026
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), DAY_BEFORE_MONTH_END, holidays=pretend)
+    assert "month-end session:       2026-10-29   tonight is the cohort evening: True" in r.stdout, r.stdout
+    assert _line(r, "month-end holidays:") == \
+        "month-end holidays:      2026-10-30 (pretend holiday); the month-end session is the last session before"
+    assert "ACTION NEEDED: tonight is the cohort evening" in r.stdout
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), MONTH_END, holidays=pretend)
+    assert "month-end session:       2026-10-29   tonight is the cohort evening: False" in r.stdout
+    assert "market holiday today:    pretend holiday" in r.stdout
+    assert "ACTION NEEDED: tonight is the cohort evening" not in r.stdout
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), MONTH_END, holidays=pretend + [DAY_BEFORE_MONTH_END])
+    assert "month-end session:       2026-10-28   tonight is the cohort evening: False" in r.stdout
+    assert _line(r, "month-end holidays:").startswith("month-end holidays:      2026-10-29, 2026-10-30 (pretend holiday);")
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), MONTH_END)          # without the list: as before
+    assert "month-end session:       2026-10-30   tonight is the cohort evening: True" in r.stdout
+
+
+@pytest.mark.parametrize("bundle_at, captures", [
+    ("2026-10-29T11:00:00.000000Z", False),    # 16:30 IST on the evening before the holiday: done, skip
+    ("2026-10-29T10:29:00.000000Z", True),     # 15:59 IST: before the close, capture again
+])
+def test_fundamentals_takes_the_session_before_a_month_end_holiday_as_the_month_end_evening(tmp_path, bundle_at, captures):
+    root = make_world(tmp_path / "w", close_date=DAY_BEFORE_MONTH_END, bundle_at=bundle_at)
+    r = _rehearse(tmp_path, "fundamentals", root, DAY_BEFORE_MONTH_END, holidays=[MONTH_END])
+    assert r.returncode == 0, r.stdout + r.stderr
+    attempted = any("universe capture" in c for c in _calls(tmp_path))
+    assert attempted is captures, r.stdout
+    assert ("month-end evening and the last capture finished after 16:00" in r.stdout) is (not captures)
+
+
+def test_fundamentals_on_a_month_end_holiday_follows_the_ordinary_day_rule(tmp_path, world_complete):
+    # world_complete: the last capture is 1 day old. On the month-end evening that is not enough; on an ordinary day it is.
+    r = _rehearse(tmp_path, "fundamentals", world_complete, MONTH_END, holidays=[MONTH_END])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "days old (limit 3); nothing to do" in r.stdout
+    assert not [c for c in _calls(tmp_path) if "capture" in c]
+
+
+def test_fundamentals_does_not_wait_for_a_close_on_a_holiday(tmp_path, world_partial):
+    today = _india_today()
+    if not _is_weekday(today):
+        pytest.skip("a weekend never waits")
+    r = _rehearse(tmp_path, "fundamentals", world_partial, today, hour=10, holidays=[today])   # stale bundle, no session today
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "capture complete" in r.stdout and "before 16:00" not in r.stdout
+
+
+def test_a_holiday_list_that_cannot_be_read_is_reported_and_every_weekday_stays_a_session(tmp_path, world_partial):
+    bad = '{"holidays": ["24 Nov 2026"]}'
+    r = _rehearse(tmp_path, "status", _empty(tmp_path), HOLIDAY, holidays=bad)
+    assert r.returncode == 0, r.stdout + r.stderr
+    line = _line(r, "holiday list:")
+    assert line.startswith("holiday list:            cannot be read, every weekday counts as a session (") and "24 Nov 2026" in line
+    assert "market holiday today" not in r.stdout and "Traceback" not in r.stdout + r.stderr
+    sub = tmp_path / "prices"
+    sub.mkdir()
+    r = _rehearse(sub, "prices", world_partial, HOLIDAY, hour=21, FAKE_PRICES_RC=0, holidays=bad)
+    assert r.returncode == 10 and "still incomplete" in r.stdout, r.stdout + r.stderr          # as without a list
+    assert "prices: the holiday list cannot be read" in r.stdout and "24 Nov 2026" in r.stdout
+    assert [c for c in _calls(sub) if f"prices update --through {HOLIDAY}" in c]
 
 
 # ----------------------------------------------------------------------------- capture_routine.sh: backup reminder (C4)

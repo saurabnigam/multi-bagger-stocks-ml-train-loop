@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 import sqlite3
 from typing import Any
 
@@ -54,13 +53,20 @@ def read(conn: sqlite3.Connection, cfg: Config) -> dict[str, Any]:
             if cap_row:
                 last_capture[kind] = dict(cap_row)
 
-    # 3. Blocked reason: latest non-ok run, with the actual notes_json error/blocked detail.
+    # 3. Blocked reason: the latest non-ok run, with the actual notes_json error/blocked detail, unless a
+    # later run of the same kind, date and track finished ok (the retry succeeded, so nothing is blocked).
+    # Only the latest non-ok run is looked at: an older failure that was never retried is not searched for.
     blocked_reason = None
     if "runs" in tables:
         run_row = cur.execute(
-            "SELECT run_id, as_of, status, notes_json FROM runs "
+            "SELECT run_id, as_of, kind, track, status, notes_json FROM runs "
             "WHERE status IN ('blocked', 'refused', 'failed') ORDER BY run_id DESC LIMIT 1"
         ).fetchone()
+        if run_row and cur.execute(
+            "SELECT 1 FROM runs WHERE run_id > ? AND as_of = ? AND kind = ? AND track = ? AND status = 'ok' LIMIT 1",
+            (run_row["run_id"], run_row["as_of"], run_row["kind"], run_row["track"]),
+        ).fetchone():
+            run_row = None
         if run_row:
             detail = None
             if run_row["notes_json"]:
@@ -141,6 +147,8 @@ def read(conn: sqlite3.Connection, cfg: Config) -> dict[str, Any]:
                     )
 
     # 8. Source archive availability: do the files captures.archive_path points at still exist?
+    # A relative stored path is under the data root (Config.resolve_stored_path), not the current
+    # directory. The value reported as missing is the stored one, unchanged.
     archive_total = 0
     archive_available = 0
     archive_missing: list[str] = []
@@ -149,7 +157,7 @@ def read(conn: sqlite3.Connection, cfg: Config) -> dict[str, Any]:
         archive_total = len(paths)
         for p in paths:
             ap = p["archive_path"]
-            if ap and Path(ap).exists():
+            if ap and cfg.resolve_stored_path(ap).exists():
                 archive_available += 1
             else:
                 archive_missing.append(ap)

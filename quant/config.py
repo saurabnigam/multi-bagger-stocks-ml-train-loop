@@ -111,6 +111,25 @@ class Config:
         new_raw["paths"] = paths_dict
         return Config(new_raw, self._root, policy_hash=self.policy_sha256)
 
+    @property
+    def data_root(self) -> Path:
+        """The folder that holds quant.db, data/, knowledge/ and ui/ (MBQ_DATA_ROOT in scripts/q.sh).
+
+        It is the parent of ``paths.data_dir``: the repository root by default, and the data root when the
+        ``QUANT_*`` path variables point the engine at data kept somewhere else.
+        """
+        return Path(self.paths.data_dir).parent
+
+    def resolve_stored_path(self, stored: str | Path) -> Path:
+        """Where a path recorded in the database is on disk.
+
+        An absolute path is used as it is. A relative one is under ``data_root``, the same way a relative
+        ``[paths]`` value is under the root: never under the current directory, which is the code checkout
+        when the CLI starts through scripts/q.sh.
+        """
+        p = Path(stored)
+        return p if p.is_absolute() else self.data_root / p
+
     def to_dict(self) -> dict[str, Any]:
         res = copy.deepcopy(self._raw)
         res["paths"] = self.paths.to_dict()
