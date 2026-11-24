@@ -1,6 +1,6 @@
 # Current state (shared by every agent)
 
-Last updated: 2026-11-16. Update this file in the same change that alters anything below.
+Last updated: 2026-11-24. Update this file in the same change that alters anything below.
 Rules for working together are in [AGENTS.md](../../AGENTS.md), section "Working Together".
 
 ## 1. Where things are
@@ -34,10 +34,10 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
 | Other price sources (R18) | Enabled by owner decision D-2026-11-09, manual inbox mode (the owner puts the exchange file into `data/inbox/prices`) |
 | Last captures | Index list 4 Nov; financials and prices 11 Nov |
 | Open price-jump flags | 3 (HEG spin-off waiting for listing; two Concord Biotech entries) |
-| Committed record | Journal `data/ledger/2026-09..11/events.jsonl.gz`; `db verify` matched 45 of 45 tables on 14 Nov |
+| Committed record | Journal `data/ledger/2026-09..11/events.jsonl.gz`. Checked on a copy on 24 Nov: `db verify` 45 of 45 tables, a fresh export equals the committed files byte for byte, `verify pit`, `verify leakage`, `verify report` and `prices manifest --verify` pass for both lists, all 8 raw archives match their checksums |
 | Last backup | `snapshot-20261114T082719Z` |
-| Main working directory | At the branch head, clean, `db verify` 45 of 45 tables on 14 Nov after the update |
-| Pull requests (all open) | #1 `red-team-review-sep-2026` into `main`; #2 `v2-engine-spec` into #1's branch; #3 `codex/v2-implementation` into #2's branch (opened 16 Nov) |
+| Main working directory | At the branch head and clean on 24 Nov. No write to the real data since 14 Nov |
+| Pull requests | #3 `codex/v2-implementation` into `v2-engine-spec`: merged 16 Nov. Open: #2 `v2-engine-spec` into `red-team-review-sep-2026`; #1 `red-team-review-sep-2026` into `main` |
 | GitHub repository | **Public, by the owner's choice** (confirmed 16 Nov). Every push is a publication |
 
 ## 3. Open items that need the owner
@@ -60,7 +60,14 @@ Runbooks: [month_end.md](month_end.md), [price_sources.md](price_sources.md),
   step does not happen. Seen on 16 Nov: two runs appended `; echo "EXIT_CODE=$?"` and stopped. The task
   prompts now forbid any addition, and all four tasks then ran unattended in a test (16 Nov, before 16:00
   India time, so nothing was downloaded). Check the 20:35 report on a month-end evening.
-- **Backups are on the same disk** as the data, and the disk was 98% full on 14 Nov.
+- **The routine has no holiday calendar.** On a weekday market holiday the price task downloads, finds no
+  closes for that day and reports "incomplete" (exit 10) at each attempt. That is expected and needs no
+  action. 24 Nov 2026 (Guru Nanak Jayanti) was such a day. 30 Nov 2026 is a trading day.
+- **`quant status` shows two false alarms** (seen 24 Nov, not yet fixed). `blocked_reason` shows the last
+  failed run even when a later run for the same date succeeded; it still shows the attempt of 11 Nov.
+  `source_archive_availability` reports one archive missing when the command starts from the runtime
+  checkout, because that capture's stored path is relative. The file is present.
+- **Backups are on the same disk** as the data. The disk was 88% full on 24 Nov (52 GiB free).
 - **Yahoo delivered a session's closes on time on 1 of the 4 evenings checked.** The exchange file for the
   same day was published at about 16:35 India time. On real data for 13 Nov the NSE file alone filled 500 of 501
   members and matched Yahoo on every name both had.
