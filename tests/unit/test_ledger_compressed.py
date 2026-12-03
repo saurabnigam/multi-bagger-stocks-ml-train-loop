@@ -4,6 +4,7 @@ Offline: every database, ledger and backup lives under tmp_path.
 """
 from __future__ import annotations
 
+import datetime
 import gzip
 import hashlib
 import json
@@ -39,9 +40,23 @@ def _run_once(db_path: Path, *, as_of: str, now: str, security_id: int) -> None:
         ctx.status = "ok"
 
 
+class _NovemberWallClock(datetime.datetime):
+    """The journal's fallback clock, frozen inside 2026-11.
+
+    A run's final status update is journaled with the wall clock, not the run's FrozenClock. Without
+    this the fixture gained a third month whenever the suite ran after November 2026.
+    """
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: D102 - same signature as datetime.now
+        return datetime.datetime(2026, 11, 2, 0, 0, 1, tzinfo=datetime.timezone.utc)
+
+
 @pytest.fixture()
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
     """A state database with journal events in two calendar months (2026-10 and 2026-11)."""
+    import quant.db.core as dbcore_module
+    monkeypatch.setattr(dbcore_module, "datetime", _NovemberWallClock)
     db_path = tmp_path / "state.db"
     conn = connect(db_path)
     apply_schema(conn, kind="state")

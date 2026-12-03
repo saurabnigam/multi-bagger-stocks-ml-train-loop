@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "about": "Weekdays on which the exchange holds no trading session. The owner maintains this list by hand from the exchange's holiday circular; nothing fetches it. Read by scripts/capture_routine.sh only. See docs/operations/month_end.md, section 3.",
+  "example": {"date": "YYYY-MM-DD", "name": "optional"},
+  "holidays": []
+}

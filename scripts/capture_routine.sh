@@ -11,6 +11,11 @@
 # scripts/routine_env.sh). A variable already set in the environment wins over the file.
 # Never resolves a corporate action, never runs the monthly pipeline, never pushes.
 #
+# Market holidays: the owner's list, config/holidays.json in this checkout (config key [calendar] holidays_file;
+# quant/market_holidays.py). A listed weekday has no session: `prices` downloads nothing, and the month-end
+# evening is the last weekday of the month that is not listed. No list, an empty list or a list that cannot be
+# read: every weekday counts as a session.
+#
 # Rehearsals: MBQ_REHEARSAL=1 together with MBQ_TODAY=YYYY-MM-DD and/or MBQ_HOUR=HH pretends it is that India
 # date and hour. Without MBQ_REHEARSAL=1 those two variables are ignored with one warning. The "not before
 # 16:00 India time" guard applies whenever the date being captured is the real current India date.
@@ -69,8 +74,9 @@ q() { ( cd "$CODE_ROOT" && "$PY" -m quant "$@" ); }
 session_open() { [[ "$TODAY" == "$REAL_TODAY" && "$((10#$HOUR))" -lt 16 ]]; }
 
 # Facts, as shell assignments F_<name>='value' (quoted by the interpreter). The calendar part needs no
-# database. The database part is read-only, uses the engine's own functions and takes no lock; if it cannot
-# be read, F_db_error says why.
+# database; it reads the owner's holiday list, and without the engine or the list every weekday is a session.
+# The database part is read-only, uses the engine's own functions and takes no lock; if it cannot be read,
+# F_db_error says why.
 # `facts cov` also counts today's closes against the universe (slower: loads the full engine).
 facts() {
   ( cd "$CODE_ROOT" && "$PY" - "$TODAY" "${1:-}" <<'PYEOF'
@@ -81,11 +87,29 @@ want_cov = sys.argv[2] == "cov"
 out = {"today": today}
 d = datetime.date.fromisoformat(today)
 out["weekday"] = d.isoweekday()
-last = datetime.date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
-while last.isoweekday() > 5:
-    last -= datetime.timedelta(days=1)
-out["month_end_weekday"] = last.isoformat()          # ignores exchange holidays; see the runbook
+try:
+    from quant import market_holidays
+    hol = market_holidays.load()                     # never raises; hol.error says why a list was not used
+    hol_error = hol.error
+except Exception as exc:                             # a copy of this script without the engine
+    hol, hol_error = None, f"{type(exc).__name__}: {exc}"[:200]
+if hol is not None:
+    last, name, skipped = hol.month_end_session(d), hol.name_of(d), hol.skipped_at_month_end(d)
+else:
+    last = datetime.date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
+    while last.isoweekday() > 5:
+        last -= datetime.timedelta(days=1)
+    name, skipped = None, []
+out["month_end_weekday"] = last.isoformat()          # the last weekday of the month that is not a listed holiday
 out["is_month_end_evening"] = (d == last)
+out["is_holiday"] = name is not None                 # today is in the owner's list
+out["holiday_name"] = name or ""
+out["month_end_skipped"] = ", ".join(
+    f"{x.isoformat()} ({hol.days[x.isoformat()]})" if hol.days[x.isoformat()] else x.isoformat() for x in skipped)
+out["holidays_listed"] = len(hol.days) if hol is not None else 0
+out["holidays_last"] = max(hol.days) if hol is not None and hol.days else ""
+out["holidays_file"] = hol.path if hol is not None else ""
+out["holidays_error"] = hol_error
 try:
     from zoneinfo import ZoneInfo
     from quant.config import load as load_config
@@ -181,6 +205,30 @@ backup_line() {
 
 at_least() { awk -v a="${1:-0}" -v b="${2:-1}" 'BEGIN { exit !(a + 0 >= b + 0) }'; }
 
+# One line about the owner's holiday list: how many dates and the last one, or why it is not used.
+holiday_list_line() {
+  local file="${F_holidays_file:-}" n="${F_holidays_listed:-0}" last="${F_holidays_last:-}" dates="dates"
+  if [[ "$n" == "1" ]]; then dates="date"; fi
+  if [[ -z "${F_today:-}" ]]; then                    # the facts could not be read at all
+    echo "holiday list:            unknown"
+  elif [[ -n "${F_holidays_error:-}" ]]; then
+    echo "holiday list:            cannot be read, every weekday counts as a session (${F_holidays_error}${file:+; $file})"
+  elif [[ "$n" == "0" ]]; then
+    echo "holiday list:            none listed, every weekday counts as a session (${file:-no file configured})"
+  elif [[ "$last" < "$TODAY" ]]; then
+    echo "holiday list:            $n $dates, last $last, none after today: add the next ones ($file)"
+  else
+    echo "holiday list:            $n $dates, last $last ($file)"
+  fi
+}
+# A holiday list that cannot be read is said once per run; the run goes on with every weekday as a session.
+holiday_list_warning() {   # holiday_list_warning MODE
+  if [[ -n "${F_holidays_error:-}" ]]; then
+    say "$1: the holiday list cannot be read (${F_holidays_error}); every weekday counts as a session"
+  fi
+  return 0
+}
+
 # load_facts MESSAGE [cov] : run facts and apply its assignments; on failure say MESSAGE and exit 1 (or return 1).
 load_facts() {
   local out
@@ -203,7 +251,11 @@ require_db() {   # require_db MODE
 case "$MODE" in
   prices)
     require_db prices
+    holiday_list_warning prices
     if [[ "${F_weekday:-0}" -gt 5 ]]; then say "prices: $TODAY is a weekend; no session"; exit 0; fi
+    if [[ "${F_is_holiday:-}" == "True" ]]; then
+      say "prices: $TODAY is a market holiday; no session${F_holiday_name:+ ($F_holiday_name)}"; exit 0
+    fi
     # A bar fetched while the market is open is not a close.
     if session_open; then say "prices: before 16:00 IST; the session has not closed"; exit 0; fi
     load_facts "prices: cannot read the state (the interpreter $PY failed)" cov
@@ -228,6 +280,7 @@ case "$MODE" in
     ;;
   fundamentals)
     require_db fundamentals
+    holiday_list_warning fundamentals
     AGE="${F_fundamentals_age_days:-}"; EVE="${F_is_month_end_evening:-}"
     if [[ "$EVE" == "True" ]]; then
       # Month-end evening: capture once, after the close. A capture that finished after 16:00 IST today is enough.
@@ -237,7 +290,7 @@ case "$MODE" in
     elif [[ -n "$AGE" ]] && less_than "$AGE" "$MIN_FRESH_DAYS"; then
       say "fundamentals: last capture is ${AGE} days old (limit ${MIN_FRESH_DAYS}); nothing to do"; exit 0
     fi
-    if session_open && [[ "${F_weekday:-9}" -le 5 ]]; then
+    if session_open && [[ "${F_weekday:-9}" -le 5 && "${F_is_holiday:-}" != "True" ]]; then
       say "fundamentals: before 16:00 IST on a session day; the capture also reads today's prices, so it waits"; exit 0
     fi
     say "fundamentals: capturing (last ${AGE:-never} days ago; month-end evening: $EVE); about 60-75 minutes"
@@ -249,7 +302,14 @@ case "$MODE" in
     set +e      # a sub-step that cannot be read is reported, never fatal
     load_facts "" cov || true
     echo "date (India):            $TODAY"
+    if [[ "${F_is_holiday:-}" == "True" ]]; then
+      echo "market holiday today:    ${F_holiday_name:-yes} (no session; prices are not downloaded)"
+    fi
     echo "month-end session:       ${F_month_end_weekday:-}   tonight is the cohort evening: ${F_is_month_end_evening:-}"
+    if [[ -n "${F_month_end_skipped:-}" ]]; then
+      echo "month-end holidays:      ${F_month_end_skipped}; the month-end session is the last session before"
+    fi
+    holiday_list_line
     if [[ ! -f "$QUANT_DB_PATH" ]]; then
       echo "state database:          no database yet at $QUANT_DB_PATH"
       echo "write lock:              no database yet"

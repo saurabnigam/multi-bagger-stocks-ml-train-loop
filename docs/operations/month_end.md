@@ -11,16 +11,17 @@ times, because every mode first checks whether there is anything to do.
 
 | Mode | What it does | When it does nothing |
 |---|---|---|
-| `fundamentals` | `universe capture`, then `data capture` (about 60-75 minutes) | On an ordinary day: the last capture is under 3 days old. On the month-end evening: the last capture finished after 16:00 IST today. On any session day: the market has not closed yet (before 16:00 IST) |
-| `prices` | `prices update --through TODAY` (Yahoo, then exchange files from the inbox when enabled), then checks coverage | Weekend; before 16:00 IST; or at least 98% of today's closes are already recorded |
-| `status` | Prints capture times, today's close coverage, the latest live list, the write lock, open price-jump flags, the last backup and `ACTION NEEDED` lines | Never writes anything |
+| `fundamentals` | `universe capture`, then `data capture` (about 60-75 minutes) | On an ordinary day: the last capture is under 3 days old. On the month-end evening: the last capture finished after 16:00 IST today. On any session day: the market has not closed yet (before 16:00 IST). A weekend and a listed market holiday are not session days |
+| `prices` | `prices update --through TODAY` (Yahoo, then exchange files from the inbox when enabled), then checks coverage | Weekend; a listed market holiday (section 6); before 16:00 IST; or at least 98% of today's closes are already recorded |
+| `status` | Prints today's market holiday if there is one, the month-end session, the holiday list, capture times, today's close coverage, the latest live list, the write lock, open price-jump flags, the last backup and `ACTION NEEDED` lines | Never writes anything |
 
 Exit codes: 0 means done or nothing to do. Exit code 10 from `prices` means the closes are still incomplete; run it again later that evening. Exit code 1 means a failure, or, for `prices` and `fundamentals`, that there is no readable state database yet (one line says so). Exit code 64 means a bad mode. `status` always exits 0: a part it cannot read is printed as "no database yet" or "unknown".
 
 What `status` prints about the lock is one line: `write lock: free`, or `write lock: held by <actor> (<kind>, pid N) since <started_at>`. It reads this from the `write_lock` field of `python -m quant status`.
 
 The scheduled tasks (Claude desktop app, Scheduled tab) run in local time on the 24th to the 31st of each
-month. They cover the last trading day of every month without needing a holiday calendar.
+month. That window covers the last trading day of every month, with or without a holiday list. The list
+(section 6) decides what a task does on a holiday inside the window.
 
 ```
 17:10            fundamentals      captures only when needed (see the table)
@@ -66,9 +67,11 @@ be flagged "scored late" even when every task ran.
 - **The Mac must be awake and the Claude app open.** A task that is due while the app is closed runs when
   the app next opens. If that is after midnight, the month's list will be flagged late. To have the Mac
   wake itself, set a wake schedule yourself (System Settings, or `sudo pmset repeat wake MTWRF 20:25:00`).
-- **Holidays.** The script treats the last weekday of the month as the month-end evening. If the exchange
-  is closed that day, the true last session is earlier. The daily window (24th to 31st) still records
-  that session's closes; only the "tonight is the cohort evening" reminder is off by a day.
+- **Holidays.** The script knows only the holidays you list (section 6). The list is empty until you fill
+  it. On a weekday holiday that is not listed, `prices` downloads, finds no closes for that day and exits 10
+  at every attempt; that needs no action. If the unlisted holiday is the last weekday of the month, the true
+  last session is earlier: the daily window (24th to 31st) still records that session's closes, and only the
+  "tonight is the cohort evening" reminder is a day late.
 - **A capture started before the market closes would record an unfinished bar.** The script refuses to
   download prices, and to start the fundamentals capture on a session day, before 16:00 IST. The guard
   applies whenever the date being captured is the real current India date.
@@ -144,3 +147,49 @@ MBQ_DATA_ROOT=~/Desktop/Projects/multi-bagger-stocks-ml-train-loop ~/Desktop/Pro
   `MBQ_REHEARSAL=1` are ignored and the script prints one warning line, so a stray variable cannot switch
   the guard off. A rehearsal of `prices` or `fundamentals` really downloads, so point it at a copy of the
   data when you want to test only the logic.
+
+## 6. The holiday list
+
+The exchange is closed on some weekdays. The script cannot know them, and it never downloads a holiday
+calendar. You list them in one tracked file, `config/holidays.json` (config key `[calendar] holidays_file`):
+
+```json
+{
+  "version": 1,
+  "holidays": [
+    {"date": "2026-11-24", "name": "Guru Nanak Jayanti"},
+    "2026-12-25"
+  ]
+}
+```
+
+An entry is a date `YYYY-MM-DD`, or an object with `date` and an optional `name`. Take the dates from the
+exchange's holiday circular for the year. The file ships with an empty list.
+
+What a listed weekday changes:
+
+| Without the date in the list | With the date in the list |
+|---|---|
+| `prices` downloads, finds 0 closes and exits 10 at each of the three attempts | `prices` prints `market holiday; no session`, downloads nothing and exits 0 |
+| The month-end evening is the last weekday of the month, even when the exchange is closed that day | The month-end evening is the last weekday of the month that is not listed |
+| `fundamentals` waits for 16:00 IST as on any weekday | `fundamentals` does not wait for a close that will not come |
+| `status` shows nothing about the day | `status` prints `market holiday today:` and, when a holiday moved the month-end session, `month-end holidays:` |
+
+`status` always prints one `holiday list:` line: how many dates are listed and the last one, with the file it
+read. When the last listed date is in the past, the line says so; add the next year's dates then.
+
+Rules and limits:
+
+- **The file takes effect in the checkout that runs.** The scheduled tasks run `mb-runtime`. After you
+  change the list on the code branch, move the pinned code forward (section 4). `status` prints the path of
+  the file it read.
+- **A wrong date stops that day's download.** If you list a day on which the exchange does trade, `prices`
+  does nothing that evening. If that day is the month-end, the list is then published "scored late". Check
+  the list against the exchange's circular. The log line and `status` name the day as a holiday.
+- **List only days with no session at all.** Leave out a holiday that has a special session (for example the
+  Diwali Muhurat session): that day has closing prices.
+- **A file that cannot be read is not used.** One bad entry switches the whole list off: every weekday is a
+  session again, `prices` and `fundamentals` print one line saying why, and `status` shows `holiday list:
+  cannot be read`. A typing mistake can therefore cause a needless download, never a missed one.
+- **Only this script reads the holiday list.** The engine still takes the date of a monthly ranked list
+  from the sessions the price store has seen. The holiday list changes no such date, no gate and no order date.

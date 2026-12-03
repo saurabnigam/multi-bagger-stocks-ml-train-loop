@@ -249,6 +249,7 @@ The rules that actually govern `quant/model` are:
 │   ├── ui_export.py            # Offline multi-tab payload generator
 │   ├── verify.py               # Report & PIT verification (library functions)
 │   ├── status.py               # Operational status & governance reporter
+│   ├── market_holidays.py      # The owner's holiday list (config/holidays.json); read by capture_routine.sh only
 │   ├── universe/                # Constituents, ISINs, corporate actions
 │   ├── data/                    # Captures, manifests, and quality gates G1-G10
 │   ├── factors/                 # Pure factor calculations & registry
